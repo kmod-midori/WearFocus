@@ -96,16 +96,13 @@ data class ParamV2(
      */
     val filterWhenNoPermission: Boolean? = null,
 
-    /** 订单号，MIPUSH 字段。 */
-    val orderId: String? = null,
-
     /**
      * 本订单第几次更新通知，避免通知展示乱序。MIPUSH 实时更新类必传。
      */
     val sequence: Long? = null,
 
     /**
-     * OS2 焦点通知状态栏显示文案。Required for method-one status bar display.
+     * OS2 焦点通知状态栏显示文案。
      */
     val ticker: String? = null,
 
@@ -134,11 +131,12 @@ data class ParamV2(
     @SerialName("param_island") val paramIsland: ParamIsland,
 
     val animTextInfo: AnimTextInfo? = null,
+    /** 文本组件1、文本组件2 */
     val baseInfo: BaseInfo? = null,
+    /** 按钮组件2、按钮组件3 */
     val hintInfo: HintInfo? = null,
-
-    /** 额外信息，如汽车类型和颜色。 */
-    val extraInfo: ExtraInfo? = null,
+    /** 新图⽂组件 */
+    val iconTextInfo: IconTextInfo? = null,
 ) {
     companion object {
         fun parse(raw: String): ParamV2 = json.decodeFromString(raw)
@@ -212,23 +210,6 @@ data class ParamIsland(
 
     /** 小岛内容。Structure varies per template; see template library PDF. */
     val smallIslandArea: JsonObject? = null,
-
-    val shareData: ShareData? = null,
-)
-
-@Serializable
-data class ShareData(
-    /** 拖拽时卡片上的展示图片。 */
-    val pic: String,
-
-    /** 拖拽时卡片上的标题文案。 */
-    val title: String,
-
-    /** 拖拽时卡片上的正文文案。 */
-    val content: String,
-
-    /** 分享内容。 */
-    val shareContent: String,
 )
 
 // animTextInfo
@@ -244,24 +225,31 @@ data class AnimTextInfo(
 
 @Serializable
 data class AnimIconInfo(
-    val type: Int? = null,
-    val src: String? = null,
+    val type: Int,
+    val src: String,
     val autoplay: Boolean? = null,
+    val srcDark: String? = null,
 )
 
 // content
 
+/**
+ * 文本组件1、文本组件2
+ */
 @Serializable
 data class BaseInfo(
-    val type: Int? = null,
-    val title: String? = null,
-    val content: String? = null,
+    val type: Int,
+    val title: String,
+    val content: String,
     val colorTitle: String? = null,
 )
 
+/**
+ * 按钮组件2、按钮组件3
+ */
 @Serializable
 data class HintInfo(
-    val type: Int? = null,
+    val type: Int,
     val title: String? = null,
     val actionInfo: ActionInfo? = null,
 )
@@ -271,12 +259,14 @@ data class ActionInfo(
     val action: String? = null,
 )
 
-/** 额外信息。 */
+/**
+ * 新图⽂组件
+ */
 @Serializable
-data class ExtraInfo(
-    /** 汽车类型。 */
-    val carType: String? = null,
-
-    /** 汽车颜色。 */
-    val carColor: String? = null,
+data class IconTextInfo(
+    val animIconInfo: AnimIconInfo,
+    val title: String,
+    val content: String,
+    val subContent: String? = null,
 )
+

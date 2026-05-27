@@ -1,8 +1,11 @@
 package moe.reimu.wearfocus
 
+import android.app.Notification
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.drawable.Icon
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -16,13 +19,16 @@ import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Node
 import com.google.android.gms.wearable.Wearable
-import moe.reimu.wearfocus.common.FocusParam
-import moe.reimu.wearfocus.common.ParamV2
 import androidx.core.graphics.createBitmap
+import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.util.zip.ZipOutputStream
 
 class FocusNotificationService : NotificationListenerService(),
-    MessageClient.OnMessageReceivedListener,
-    CapabilityClient.OnCapabilityChangedListener {
+    MessageClient.OnMessageReceivedListener, CapabilityClient.OnCapabilityChangedListener {
 
     private val messageClient by lazy { Wearable.getMessageClient(this) }
     private val capabilityClient by lazy { Wearable.getCapabilityClient(this) }
@@ -39,12 +45,11 @@ class FocusNotificationService : NotificationListenerService(),
 
         messageClient.addListener(this)
         capabilityClient.addListener(this, "focusWear")
-        capabilityClient.addLocalCapability("focusPhone")
-            .addOnSuccessListener {
-                Log.i(TAG, "Wear capability added")
-            }.addOnFailureListener {
-                Log.e(TAG, "Failed to add wear capability", it)
-            }
+        capabilityClient.addLocalCapability("focusPhone").addOnSuccessListener {
+            Log.i(TAG, "Wear capability added")
+        }.addOnFailureListener {
+            Log.e(TAG, "Failed to add wear capability", it)
+        }
         capabilityClient.getCapability("focusWear", CapabilityClient.FILTER_REACHABLE)
             .addOnSuccessListener {
                 onCapabilityChanged(it)
@@ -66,14 +71,17 @@ class FocusNotificationService : NotificationListenerService(),
     }
 
 
+    @OptIn(DelicateCoroutinesApi::class)
     override fun onNotificationPosted(sbn: StatusBarNotification) {
-        val extras = sbn.notification.extras
-        if (extras.containsKey("miui.focus.param.custom")) {
-            handleCustomNotification(sbn)
-        } else if (extras.containsKey("miui.focus.param")) {
-            handleStandardNotification(sbn)
-        } else {
-            Log.d(TAG, "key=${sbn.key} not a focus notification")
+        GlobalScope.launch(Dispatchers.IO) {
+            val extras = sbn.notification.extras
+            if (extras.containsKey("miui.focus.param.custom")) {
+                handleCustomNotification(sbn)
+            } else if (extras.containsKey("miui.focus.param")) {
+                handleStandardNotification(sbn)
+            } else {
+                Log.d(TAG, "key=${sbn.key} not a focus notification")
+            }
         }
     }
 
@@ -83,6 +91,7 @@ class FocusNotificationService : NotificationListenerService(),
 
     override fun onListenerConnected() {
         Log.d(TAG, "onListenerConnected")
+        getActiveNotifications().forEach { onNotificationPosted(it) }
     }
 
     override fun onMessageReceived(event: MessageEvent) {
@@ -95,21 +104,68 @@ class FocusNotificationService : NotificationListenerService(),
             TAG,
             "posted standard pkg=${sbn.packageName} key=${sbn.key}, extraKeys=${extras.keySet()}"
         )
-        val parsed = FocusParam.parse(extras.getString("miui.focus.param")!!)
-        return
+        handleFocusNotification(sbn, extras.getString("miui.focus.param")!!)
     }
 
     fun handleCustomNotification(sbn: StatusBarNotification) {
         val extras = sbn.notification.extras
         Log.d(
-            TAG,
-            "posted custom pkg=${sbn.packageName} key=${sbn.key}, extraKeys=${extras.keySet()}"
+            TAG, "posted custom pkg=${sbn.packageName} key=${sbn.key}, extraKeys=${extras.keySet()}"
         )
-        val parsed = ParamV2.parse(extras.getString("miui.focus.param.custom")!!)
 
+        /*
         val rv = extras.getParcelable("miui.focus.rv", RemoteViews::class.java)
         val screenWidth = resources.displayMetrics.widthPixels
         val bitmap = rv?.let { renderRemoteViewsToBitmap(it, screenWidth, 480) }
+         */
+
+        handleFocusNotification(
+            sbn, "{\"param_v2\":${extras.getString("miui.focus.param.custom")!!}}"
+        )
+    }
+
+    fun handleFocusNotification(sbn: StatusBarNotification, param: String) {
+        val extras = sbn.notification.extras
+        val stream = ByteArrayOutputStream()
+        val zipStream = ZipOutputStream(stream)
+
+        zipStream.putNextEntry(java.util.zip.ZipEntry("param.json"))
+        zipStream.write(param.toByteArray())
+        zipStream.closeEntry()
+
+        zipStream.putNextEntry(java.util.zip.ZipEntry("pics/"))
+        zipStream.closeEntry()
+
+        extras.getParcelable("miui.focus.pics", Bundle::class.java)?.let { bundle ->
+            for (key in bundle.keySet()) {
+                val icon = bundle.getParcelable(key, Icon::class.java)!!
+                icon.loadDrawable(this)?.let {
+                    var width = it.intrinsicWidth
+                    var height = it.intrinsicHeight
+                    if (width == -1) width = 48
+                    if (height == -1) height = 48
+
+                    val bitmap = createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(bitmap)
+                    it.setBounds(0, 0, canvas.width, canvas.height)
+                    it.draw(canvas)
+
+                    zipStream.putNextEntry(java.util.zip.ZipEntry("pics/$key.webp"))
+                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, zipStream)
+                    zipStream.closeEntry()
+                }
+            }
+        }
+        val actions = extras.getParcelable("miui.focus.actions", Bundle::class.java)?.let {
+            val map = mutableMapOf<String, Notification.Action>()
+            for (key in it.keySet()) {
+                val action = it.getParcelable(key, Notification.Action::class.java)!!
+                map[key] = action
+            }
+            return@let map
+        }
+        zipStream.close()
+
         return
     }
 
@@ -128,8 +184,12 @@ class FocusNotificationService : NotificationListenerService(),
             val inflatedView = remoteViews.apply(this, dummyParent)
 
             // 2. Specify layout dimensions (e.g., Widget standard size)
-            val measureSpecWidth = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY)
-            val measureSpecHeight = View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY)
+            val measureSpecWidth = View.MeasureSpec.makeMeasureSpec(
+                width, View.MeasureSpec.EXACTLY
+            )
+            val measureSpecHeight = View.MeasureSpec.makeMeasureSpec(
+                height, View.MeasureSpec.AT_MOST
+            )
 
             inflatedView.measure(measureSpecWidth, measureSpecHeight)
             inflatedView.layout(0, 0, inflatedView.measuredWidth, inflatedView.measuredHeight)
