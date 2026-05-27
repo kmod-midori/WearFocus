@@ -75,12 +75,16 @@ class FocusNotificationService : NotificationListenerService(),
     override fun onNotificationPosted(sbn: StatusBarNotification) {
         GlobalScope.launch(Dispatchers.IO) {
             val extras = sbn.notification.extras
-            if (extras.containsKey("miui.focus.param.custom")) {
-                handleCustomNotification(sbn)
-            } else if (extras.containsKey("miui.focus.param")) {
-                handleStandardNotification(sbn)
-            } else {
-                Log.d(TAG, "key=${sbn.key} not a focus notification")
+            try {
+                if (extras.containsKey("miui.focus.param.custom")) {
+                    handleCustomNotification(sbn)
+                } else if (extras.containsKey("miui.focus.param")) {
+                    handleStandardNotification(sbn)
+                } else {
+                    Log.d(TAG, "key=${sbn.key} not a focus notification")
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to handle notification key=${sbn.key}", e)
             }
         }
     }
