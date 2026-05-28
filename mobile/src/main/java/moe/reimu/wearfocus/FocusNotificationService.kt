@@ -1,6 +1,5 @@
 package moe.reimu.wearfocus
 
-import android.app.Notification
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -20,12 +19,17 @@ import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.Node
 import com.google.android.gms.wearable.Wearable
 import androidx.core.graphics.createBitmap
+import com.google.android.gms.wearable.Asset
+import com.google.android.gms.wearable.PutDataMapRequest
 import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.io.ByteArrayOutputStream
-import java.util.zip.ZipOutputStream
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.zip.GZIPOutputStream
 
 class FocusNotificationService : NotificationListenerService(),
     MessageClient.OnMessageReceivedListener, CapabilityClient.OnCapabilityChangedListener {
@@ -44,6 +48,7 @@ class FocusNotificationService : NotificationListenerService(),
         windowManager = getSystemService(WindowManager::class.java)
 
         messageClient.addListener(this)
+
         capabilityClient.addListener(this, "focusWear")
         capabilityClient.addLocalCapability("focusPhone").addOnSuccessListener {
             Log.i(TAG, "Wear capability added")
@@ -62,6 +67,7 @@ class FocusNotificationService : NotificationListenerService(),
         super.onDestroy()
 
         messageClient.removeListener(this)
+
         capabilityClient.removeListener(this)
         capabilityClient.removeLocalCapability("focusPhone").addOnSuccessListener {
             Log.e(TAG, "Wear capability removed")
@@ -102,7 +108,7 @@ class FocusNotificationService : NotificationListenerService(),
         Log.i(TAG, "onMessageReceived ${event.path}")
     }
 
-    fun handleStandardNotification(sbn: StatusBarNotification) {
+    suspend fun handleStandardNotification(sbn: StatusBarNotification) {
         val extras = sbn.notification.extras
         Log.d(
             TAG,
@@ -111,7 +117,7 @@ class FocusNotificationService : NotificationListenerService(),
         handleFocusNotification(sbn, extras.getString("miui.focus.param")!!)
     }
 
-    fun handleCustomNotification(sbn: StatusBarNotification) {
+    suspend fun handleCustomNotification(sbn: StatusBarNotification) {
         val extras = sbn.notification.extras
         Log.d(
             TAG, "posted custom pkg=${sbn.packageName} key=${sbn.key}, extraKeys=${extras.keySet()}"
@@ -128,17 +134,22 @@ class FocusNotificationService : NotificationListenerService(),
         )
     }
 
-    fun handleFocusNotification(sbn: StatusBarNotification, param: String) {
+    suspend fun handleFocusNotification(sbn: StatusBarNotification, param: String) {
         val extras = sbn.notification.extras
-        val stream = ByteArrayOutputStream()
-        val zipStream = ZipOutputStream(stream)
 
-        zipStream.putNextEntry(java.util.zip.ZipEntry("param.json"))
-        zipStream.write(param.toByteArray())
-        zipStream.closeEntry()
+        val gzipParam = ByteArrayOutputStream().use { byteStream ->
+            GZIPOutputStream(byteStream).use { gzipStream ->
+                gzipStream.write(param.toByteArray())
+            }
+            byteStream.toByteArray()
+        }
 
-        zipStream.putNextEntry(java.util.zip.ZipEntry("pics/"))
-        zipStream.closeEntry()
+        val path = "/focus/notify/${URLEncoder.encode(sbn.key, StandardCharsets.UTF_8)}"
+        val req = PutDataMapRequest.create(path).setUrgent()
+        req.dataMap.putString("packageName", sbn.packageName)
+        req.dataMap.putByteArray("gzipParam", gzipParam)
+        req.dataMap.putLong("postTime", sbn.postTime)
+        req.dataMap.putLong("timestamp", System.currentTimeMillis())
 
         extras.getParcelable("miui.focus.pics", Bundle::class.java)?.let { bundle ->
             for (key in bundle.keySet()) {
@@ -154,23 +165,15 @@ class FocusNotificationService : NotificationListenerService(),
                     it.setBounds(0, 0, canvas.width, canvas.height)
                     it.draw(canvas)
 
-                    zipStream.putNextEntry(java.util.zip.ZipEntry("pics/$key.webp"))
-                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, zipStream)
-                    zipStream.closeEntry()
+                    val stream = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, stream)
+                    req.dataMap.putAsset(key, Asset.createFromBytes(stream.toByteArray()))
                 }
             }
         }
-        val actions = extras.getParcelable("miui.focus.actions", Bundle::class.java)?.let {
-            val map = mutableMapOf<String, Notification.Action>()
-            for (key in it.keySet()) {
-                val action = it.getParcelable(key, Notification.Action::class.java)!!
-                map[key] = action
-            }
-            return@let map
-        }
-        zipStream.close()
 
-        return
+        val dataItem = Wearable.getDataClient(this).putDataItem(req.asPutDataRequest()).await()
+        Log.i(TAG, "Data item sent: ${dataItem.uri}")
     }
 
     override fun onCapabilityChanged(info: CapabilityInfo) {
